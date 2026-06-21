@@ -24,8 +24,9 @@ except ImportError:
 app = Flask(__name__)
 
 # ── Paths ───────────────────────────────────────────────────────────────────
+BASE_DIR      = os.path.dirname(os.path.abspath(__file__))
 SRSENB_PATH   = "/usr/local/bin/srsenb"
-LORA_GRC_PATH = "/home/danny/lte_dashboard/LoRa.py"   # path ke GNU Radio python script
+LORA_GRC_PATH = os.path.join(BASE_DIR, "LoRa.py")  # Path dinamis ke file LoRa.py di folder yang sama
 ZMQ_ADDRESS   = "tcp://127.0.0.1:5556"             # sesuai ZMQ PUB Sink di .grc
 CSV_FILE      = "/tmp/enb_metrics.csv"
 
