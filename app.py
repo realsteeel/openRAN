@@ -25,7 +25,7 @@ app = Flask(__name__)
 
 # ── Paths ───────────────────────────────────────────────────────────────────
 SRSENB_PATH   = "/usr/local/bin/srsenb"
-LORA_GRC_PATH = "/home/user/openRAN/lora_rx.py"   # path ke GNU Radio python script
+LORA_GRC_PATH = "/home/danny/lte_dashboard/LoRa.py"   # path ke GNU Radio python script
 ZMQ_ADDRESS   = "tcp://127.0.0.1:5556"             # sesuai ZMQ PUB Sink di .grc
 CSV_FILE      = "/tmp/enb_metrics.csv"
 
@@ -275,20 +275,30 @@ def lora_zmq_watcher():
         try:
             raw = sock.recv()
             try:
+                # GRC ZMQ Message Sink mengirim PMT serialized message.
+                # Karena text isinya format python dict (single quotes) dari LoRa Rx,
+                # kita gunakan regex dan ast.literal_eval agar bisa diparsing dengan benar.
                 text = raw.decode("utf-8", errors="ignore").strip()
-                payload = json.loads(text)
-                with lock:
-                    lora_metrics["node"]         = payload.get("node", lora_metrics["node"])
-                    lora_metrics["seq"]          = payload.get("seq", lora_metrics["seq"])
-                    lora_metrics["freq"]         = payload.get("freq", lora_metrics["freq"])
-                    lora_metrics["sf"]           = payload.get("sf", lora_metrics["sf"])
-                    lora_metrics["bw"]           = payload.get("bw", lora_metrics["bw"])
-                    lora_metrics["txPower"]      = payload.get("txPower", lora_metrics["txPower"])
-                    lora_metrics["rssi"]         = payload.get("rssi", lora_metrics.get("rssi", 0))
-                    lora_metrics["snr"]          = payload.get("snr", lora_metrics.get("snr", 0.0))
-                    lora_metrics["packet_count"] += 1
-                    lora_metrics["last_seen"]    = time.time()
-            except json.JSONDecodeError:
+                import re
+                import ast
+                match = re.search(r'\{.*?\}', text)
+                if match:
+                    dict_text = match.group(0)
+                    payload = ast.literal_eval(dict_text)
+                    with lock:
+                        lora_metrics["node"]         = payload.get("node", lora_metrics["node"])
+                        lora_metrics["seq"]          = payload.get("seq", lora_metrics["seq"])
+                        lora_metrics["freq"]         = payload.get("freq", lora_metrics["freq"])
+                        lora_metrics["sf"]           = payload.get("sf", lora_metrics["sf"])
+                        lora_metrics["bw"]           = payload.get("bw", lora_metrics["bw"])
+                        lora_metrics["txPower"]      = payload.get("txPower", lora_metrics["txPower"])
+                        lora_metrics["rssi"]         = payload.get("rssi", lora_metrics.get("rssi", 0))
+                        lora_metrics["snr"]          = payload.get("snr", lora_metrics.get("snr", 0.0))
+                        lora_metrics["packet_count"] += 1
+                        lora_metrics["last_seen"]    = time.time()
+                else:
+                    raise ValueError("Dictionary not found in received string")
+            except Exception as e:
                 with lock:
                     lora_metrics["raw"] = text
                     lora_metrics["packet_count"] += 1
