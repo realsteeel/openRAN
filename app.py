@@ -1,48 +1,90 @@
-from flask import Flask, jsonify, send_from_directory
+"""
+app.py — OpenRAN Dashboard Backend
+Supports dual-mode: LTE (srsenb) and LoRa (GNU Radio GRC)
+Toggle via POST /api/mode  {"mode": "lte" | "lora"}
+"""
+
+from flask import Flask, jsonify, send_from_directory, request
 import threading
 import time
 import os
 import pty
 import re
+import signal
+import subprocess
+import json
+
+# ── Optional ZMQ for LoRa metrics ──────────────────────────────────────────
+try:
+    import zmq
+    ZMQ_AVAILABLE = True
+except ImportError:
+    ZMQ_AVAILABLE = False
 
 app = Flask(__name__)
 
-CSV_FILE = "/tmp/enb_metrics.csv"
-SRSENB_PATH = "/usr/local/bin/srsenb"
+# ── Paths ───────────────────────────────────────────────────────────────────
+SRSENB_PATH   = "/usr/local/bin/srsenb"
+LORA_GRC_PATH = "/home/user/openRAN/lora_rx.py"   # path ke GNU Radio python script
+ZMQ_ADDRESS   = "tcp://127.0.0.1:5556"             # sesuai ZMQ PUB Sink di .grc
+CSV_FILE      = "/tmp/enb_metrics.csv"
 
-latest_metrics = {
-    "time": 0,
-    "nof_ue": 0,
-    "dl_brate": 0,
-    "ul_brate": 0,
-    "proc_rmem": 0,
-    "proc_rmem_kB": 0,
-    "proc_vmem_kB": 0,
-    "sys_mem": 0,
-    "system_load": 0,
-    "thread_count": 0,
-    "cpu_0": 0,
-    "cpu_1": 0,
-    "cpu_2": 0,
-    "cpu_3": 0,
-    "cpu_4": 0,
-    "cpu_5": 0,
-    "cpu_6": 0,
-    "cpu_7": 0,
-    # trace metrics
-    "pci": 0,
-    "rnti": 0,
-    "cqi": 0,
-    "ri": 0,
-    "dl_mcs": 0,
-    "dl_bler": 0,
-    "ul_mcs": 0,
-    "ul_bler": 0,
-    "phr": 0,
-    "bsr": 0.0
-}
+# ── Global state ─────────────────────────────────────────────────────────────
+lock = threading.Lock()
+
+current_mode   = "lte"   # "lte" | "lora"
+mode_status    = "stopped"  # "stopped" | "starting" | "running" | "stopping" | "error"
+mode_error_msg = ""
+
+# ─ Process handles ───────────────────────────────────────────────────────────
+lte_pid   = None
+lte_fd    = None
+lora_proc = None          # subprocess.Popen untuk GNU Radio
 
 last_trace_time = 0.0
+
+# ── LTE metrics ─────────────────────────────────────────────────────────────
+lte_metrics = {
+    "time": 0, "nof_ue": 0,
+    "dl_brate": 0.0, "ul_brate": 0.0,
+    "proc_rmem": 0, "proc_rmem_kB": 0, "proc_vmem_kB": 0,
+    "sys_mem": 0, "system_load": 0, "thread_count": 0,
+    "cpu_0": 0, "cpu_1": 0, "cpu_2": 0, "cpu_3": 0,
+    "cpu_4": 0, "cpu_5": 0, "cpu_6": 0, "cpu_7": 0,
+    "pci": 0, "rnti": 0, "cqi": 0, "ri": 0,
+    "dl_mcs": 0, "dl_bler": 0, "ul_mcs": 0, "ul_bler": 0,
+    "phr": 0, "bsr": 0.0,
+}
+
+# ── LoRa metrics ─────────────────────────────────────────────────────────────
+lora_metrics = {
+    "node": "",
+    "seq": 0,
+    "freq": 0,
+    "sf": 0,
+    "bw": 0,
+    "txPower": 0,
+    "rssi": 0,
+    "snr": 0.0,
+    "packet_count": 0,
+    "last_seen": 0,
+}
+
+# ── Regex ─────────────────────────────────────────────────────────────────────
+trace_pattern = re.compile(
+    r"^lte\s+"
+    r"(\d+)\s+" r"(\d+)\s+" r"(\d+)\s+" r"(\d+)\s+"
+    r"(\d+)\s+" r"(\S+)\s+"
+    r"(\d+)\s+" r"(\d+)\s+" r"(\d+)%\s+\|\s+"
+    r"(\S+)\s+" r"(\S+)\s+"
+    r"(\d+)\s+" r"(\d+)\s+" r"(\S+)\s+"
+    r"(\d+)\s+" r"(\d+)\s+" r"(\d+)%\s+"
+    r"(\S+)"
+)
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Helper utilities
+# ─────────────────────────────────────────────────────────────────────────────
 
 def parse_brate(value):
     value = value.strip()
@@ -58,37 +100,11 @@ def parse_brate(value):
     except:
         return 0.0
 
-trace_pattern = re.compile(
-    r"^lte\s+"
-    r"(\d+)\s+"          # pci
-    r"(\d+)\s+"          # rnti
-    r"(\d+)\s+"          # cqi
-    r"(\d+)\s+"          # ri
-    r"(\d+)\s+"          # dl mcs
-    r"(\S+)\s+"          # dl brate
-    r"(\d+)\s+"          # dl ok
-    r"(\d+)\s+"          # dl nok
-    r"(\d+)%\s+\|\s+"    # dl bler
-    r"(\S+)\s+"          # pusch
-    r"(\S+)\s+"          # pucch
-    r"(\d+)\s+"          # phr
-    r"(\d+)\s+"          # ul mcs
-    r"(\S+)\s+"          # ul brate
-    r"(\d+)\s+"          # ul ok
-    r"(\d+)\s+"          # ul nok
-    r"(\d+)%\s+"         # ul bler
-    r"(\S+)"             # bsr
-)
-
-lock = threading.Lock()
-
-
 def safe_float(v):
     try:
         return float(v)
     except:
         return 0.0
-
 
 def safe_int(v):
     try:
@@ -96,67 +112,58 @@ def safe_int(v):
     except:
         return 0
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  LTE — CSV + PTY trace watchers
+# ─────────────────────────────────────────────────────────────────────────────
 
 def parse_csv_line(line):
-    global latest_metrics, last_trace_time
-
+    global lte_metrics, last_trace_time
     line = line.strip()
     if not line:
         return
-
     fields = line.split(";")
     if len(fields) < 18 or fields[0] == "time":
         return
-
     try:
         data = {
-            "time": safe_int(fields[0]),
-            "nof_ue": safe_int(fields[1]),
-            "dl_brate": safe_float(fields[2]) / 1e6,
-            "ul_brate": safe_float(fields[3]) / 1e6,
-            "proc_rmem": safe_float(fields[4]),
+            "time":        safe_int(fields[0]),
+            "nof_ue":      safe_int(fields[1]),
+            "dl_brate":    safe_float(fields[2]) / 1e6,
+            "ul_brate":    safe_float(fields[3]) / 1e6,
+            "proc_rmem":   safe_float(fields[4]),
             "proc_rmem_kB": safe_float(fields[5]),
             "proc_vmem_kB": safe_float(fields[6]),
-            "sys_mem": safe_float(fields[7]),
+            "sys_mem":     safe_float(fields[7]),
             "system_load": safe_float(fields[8]),
             "thread_count": safe_int(fields[9]),
-            "cpu_0": safe_float(fields[10]),
-            "cpu_1": safe_float(fields[11]),
-            "cpu_2": safe_float(fields[12]),
-            "cpu_3": safe_float(fields[13]),
-            "cpu_4": safe_float(fields[14]),
-            "cpu_5": safe_float(fields[15]),
-            "cpu_6": safe_float(fields[16]),
-            "cpu_7": safe_float(fields[17]),
+            "cpu_0":  safe_float(fields[10]),
+            "cpu_1":  safe_float(fields[11]),
+            "cpu_2":  safe_float(fields[12]),
+            "cpu_3":  safe_float(fields[13]),
+            "cpu_4":  safe_float(fields[14]),
+            "cpu_5":  safe_float(fields[15]),
+            "cpu_6":  safe_float(fields[16]),
+            "cpu_7":  safe_float(fields[17]),
         }
-
         with lock:
-            # If trace is active, prioritize trace data for UE and bitrates
             if last_trace_time > 0 and (time.time() - last_trace_time <= 4.0):
                 for k, v in data.items():
                     if k not in ["nof_ue", "dl_brate", "ul_brate"]:
-                        latest_metrics[k] = v
+                        lte_metrics[k] = v
             else:
-                latest_metrics.update(data)
-
+                lte_metrics.update(data)
     except Exception as e:
-        print("Parse error:", e)
+        print("CSV parse error:", e)
 
 
 def csv_watcher():
-    """
-    Read the latest complete line from CSV file robustly
-    """
     while True:
         try:
-            if not os.path.exists(CSV_FILE):
+            if current_mode != "lte" or not os.path.exists(CSV_FILE):
                 time.sleep(1)
                 continue
-
             with open(CSV_FILE, "r") as f:
                 lines = f.readlines()
-
-            # Find the latest valid complete line from the end
             for line in reversed(lines):
                 line = line.strip()
                 if not line:
@@ -165,16 +172,14 @@ def csv_watcher():
                 if len(fields) >= 18 and fields[0] != "time":
                     parse_csv_line(line)
                     break
-
             time.sleep(1)
-
         except Exception as e:
-            print("Watcher error:", e)
+            print("CSV watcher error:", e)
             time.sleep(1)
 
 
 def trace_watcher(fd):
-    global latest_metrics, last_trace_time
+    global lte_metrics, last_trace_time
     buffer = ""
     trace_enabled = False
 
@@ -184,17 +189,14 @@ def trace_watcher(fd):
             if not data:
                 break
             text = data.decode(errors="ignore")
-
             buffer += text
 
-            # Enable trace automatically when UE connects
             if (not trace_enabled) and ("User 0x" in text) and ("connected" in text):
                 print("\n>>> UE detected. Sending 't'...\n", flush=True)
                 os.write(fd, b"t\n")
                 trace_enabled = True
 
             lines = buffer.splitlines()
-
             if not buffer.endswith("\n"):
                 buffer = lines[-1]
                 lines = lines[:-1]
@@ -203,7 +205,6 @@ def trace_watcher(fd):
 
             for line in lines:
                 line_str = line.strip()
-                # Print general logs, but omit high-frequency lte traces to prevent terminal lag
                 if not line_str.startswith("lte") and not line_str.startswith("pci"):
                     print(line, flush=True)
 
@@ -211,35 +212,15 @@ def trace_watcher(fd):
                 if not match:
                     continue
 
-                (
-                    pci,
-                    rnti,
-                    cqi,
-                    ri,
-                    dl_mcs,
-                    dl_brate_val,
-                    dl_ok,
-                    dl_nok,
-                    dl_bler,
-                    pusch,
-                    pucch,
-                    phr,
-                    ul_mcs,
-                    ul_brate_val,
-                    ul_ok,
-                    ul_nok,
-                    ul_bler,
-                    bsr
-                ) = match.groups()
+                (pci, rnti, cqi, ri, dl_mcs, dl_brate_val,
+                 dl_ok, dl_nok, dl_bler, pusch, pucch, phr,
+                 ul_mcs, ul_brate_val, ul_ok, ul_nok, ul_bler, bsr) = match.groups()
 
                 last_trace_time = time.time()
-
                 metrics_update = {
                     "nof_ue": 1,
-                    "pci": int(pci),
-                    "rnti": int(rnti),
-                    "cqi": int(cqi),
-                    "ri": int(ri),
+                    "pci": int(pci), "rnti": int(rnti),
+                    "cqi": int(cqi), "ri": int(ri),
                     "dl_mcs": int(dl_mcs),
                     "dl_brate": parse_brate(dl_brate_val),
                     "dl_bler": int(dl_bler),
@@ -247,71 +228,262 @@ def trace_watcher(fd):
                     "ul_brate": parse_brate(ul_brate_val),
                     "ul_bler": int(ul_bler),
                     "phr": int(phr),
-                    "bsr": float(bsr)
+                    "bsr": safe_float(bsr),
                 }
-
                 with lock:
-                    latest_metrics.update(metrics_update)
+                    lte_metrics.update(metrics_update)
 
+        except OSError:
+            break
         except Exception as e:
             print("Trace watcher error:", e)
             time.sleep(1)
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  LoRa — ZMQ SUB watcher
+# ─────────────────────────────────────────────────────────────────────────────
+
+def lora_zmq_watcher():
+    """
+    Subscribe ke ZMQ PUB Sink dari GNU Radio LoRa.
+    Pesan yang diterima adalah JSON string hasil decode PDU.
+    Contoh: {"node":"JAVA","seq":29,"freq":921000000,"sf":7,"bw":125000,"txPower":17}
+    """
+    global lora_metrics
+
+    if not ZMQ_AVAILABLE:
+        print("ZMQ not available — LoRa metrics will remain empty", flush=True)
+        return
+
+    context = zmq.Context()
+    sock = context.socket(zmq.SUB)
+    sock.setsockopt(zmq.SUBSCRIBE, b"")
+    sock.setsockopt(zmq.RCVTIMEO, 1000)
+
+    try:
+        sock.connect(ZMQ_ADDRESS)
+        print(f"LoRa ZMQ subscriber connected to {ZMQ_ADDRESS}", flush=True)
+    except Exception as e:
+        print(f"LoRa ZMQ connect error: {e}", flush=True)
+        return
+
+    while True:
+        if current_mode != "lora":
+            time.sleep(0.5)
+            continue
+        try:
+            raw = sock.recv()
+            try:
+                text = raw.decode("utf-8", errors="ignore").strip()
+                payload = json.loads(text)
+                with lock:
+                    lora_metrics["node"]         = payload.get("node", lora_metrics["node"])
+                    lora_metrics["seq"]          = payload.get("seq", lora_metrics["seq"])
+                    lora_metrics["freq"]         = payload.get("freq", lora_metrics["freq"])
+                    lora_metrics["sf"]           = payload.get("sf", lora_metrics["sf"])
+                    lora_metrics["bw"]           = payload.get("bw", lora_metrics["bw"])
+                    lora_metrics["txPower"]      = payload.get("txPower", lora_metrics["txPower"])
+                    lora_metrics["rssi"]         = payload.get("rssi", lora_metrics.get("rssi", 0))
+                    lora_metrics["snr"]          = payload.get("snr", lora_metrics.get("snr", 0.0))
+                    lora_metrics["packet_count"] += 1
+                    lora_metrics["last_seen"]    = time.time()
+            except json.JSONDecodeError:
+                with lock:
+                    lora_metrics["raw"] = text
+                    lora_metrics["packet_count"] += 1
+                    lora_metrics["last_seen"] = time.time()
+        except zmq.Again:
+            pass
+        except Exception as e:
+            print("LoRa ZMQ watcher error:", e)
+            time.sleep(1)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Process management
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _stop_lte():
+    global lte_pid, lte_fd
+    if lte_pid is not None:
+        try:
+            os.kill(lte_pid, signal.SIGTERM)
+            time.sleep(2)
+            try:
+                os.kill(lte_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        except ProcessLookupError:
+            pass
+        lte_pid = None
+        lte_fd  = None
+    subprocess.call(["pkill", "-f", "srsenb"], stderr=subprocess.DEVNULL)
+
+
+def _stop_lora():
+    global lora_proc
+    if lora_proc is not None:
+        try:
+            lora_proc.terminate()
+            lora_proc.wait(timeout=5)
+        except Exception:
+            try:
+                lora_proc.kill()
+            except Exception:
+                pass
+        lora_proc = None
+    subprocess.call(["pkill", "-f", "lora_rx.py"], stderr=subprocess.DEVNULL)
+    subprocess.call(["pkill", "-f", "gnuradio"],   stderr=subprocess.DEVNULL)
+
+
+def _start_lte():
+    global lte_pid, lte_fd, mode_status, mode_error_msg, last_trace_time
+
+    if not os.path.exists(SRSENB_PATH):
+        with lock:
+            mode_status    = "error"
+            mode_error_msg = f"srsenb not found at {SRSENB_PATH}"
+        return
+
+    try:
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execvp("nice", ["nice", "-n", "-20", SRSENB_PATH])
+        else:
+            lte_pid = pid
+            lte_fd  = fd
+            last_trace_time = 0.0
+            threading.Thread(target=trace_watcher, args=(fd,), daemon=True).start()
+            with lock:
+                mode_status    = "running"
+                mode_error_msg = ""
+    except Exception as e:
+        with lock:
+            mode_status    = "error"
+            mode_error_msg = str(e)
+
+
+def _start_lora():
+    global lora_proc, mode_status, mode_error_msg, lora_metrics
+
+    if not os.path.exists(LORA_GRC_PATH):
+        with lock:
+            mode_status    = "error"
+            mode_error_msg = f"GNU Radio script not found at {LORA_GRC_PATH}"
+        return
+
+    try:
+        lora_proc = subprocess.Popen(
+            ["python3", LORA_GRC_PATH],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        with lock:
+            lora_metrics["packet_count"] = 0
+            lora_metrics["last_seen"]    = 0
+            mode_status    = "running"
+            mode_error_msg = ""
+    except Exception as e:
+        with lock:
+            mode_status    = "error"
+            mode_error_msg = str(e)
+
+
+def _switch_mode(new_mode):
+    global current_mode, mode_status
+
+    with lock:
+        mode_status = "stopping"
+
+    _stop_lte()
+    _stop_lora()
+    time.sleep(1)
+
+    with lock:
+        current_mode = new_mode
+        mode_status  = "starting"
+
+    if new_mode == "lte":
+        _start_lte()
+    else:
+        _start_lora()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Flask routes
+# ─────────────────────────────────────────────────────────────────────────────
 
 @app.route("/")
 def index():
     return send_from_directory(".", "index.html")
 
 
+@app.route("/api/status")
+def api_status():
+    with lock:
+        lora_active = (lora_metrics.get("last_seen", 0) > 0 and
+                       time.time() - lora_metrics.get("last_seen", 0) < 10)
+        return jsonify({
+            "mode":       current_mode,
+            "status":     mode_status,
+            "error":      mode_error_msg,
+            "lora_active": lora_active,
+        })
+
+
+@app.route("/api/mode", methods=["POST"])
+def api_set_mode():
+    data = request.get_json(force=True)
+    new_mode = data.get("mode", "").lower()
+    if new_mode not in ("lte", "lora"):
+        return jsonify({"ok": False, "error": "mode must be 'lte' or 'lora'"}), 400
+
+    with lock:
+        if current_mode == new_mode and mode_status in ("running", "starting"):
+            return jsonify({"ok": True, "message": f"Already in {new_mode} mode"})
+
+    threading.Thread(target=_switch_mode, args=(new_mode,), daemon=True).start()
+    return jsonify({"ok": True, "message": f"Switching to {new_mode}..."})
+
+
 @app.route("/metrics")
-def metrics():
+def metrics_lte():
+    """LTE metrics — backward-compatible with original dashboard."""
     global last_trace_time
     with lock:
-        # Reset trace metrics if no new trace is received for 4 seconds
         if last_trace_time > 0 and (time.time() - last_trace_time > 4.0):
-            latest_metrics["nof_ue"] = 0
-            latest_metrics["dl_brate"] = 0.0
-            latest_metrics["ul_brate"] = 0.0
-            latest_metrics["rnti"] = 0
-            latest_metrics["cqi"] = 0
-            latest_metrics["ri"] = 0
-            latest_metrics["dl_mcs"] = 0
-            latest_metrics["dl_bler"] = 0
-            latest_metrics["ul_mcs"] = 0
-            latest_metrics["ul_bler"] = 0
-            latest_metrics["phr"] = 0
-            latest_metrics["bsr"] = 0.0
+            for k in ["nof_ue", "dl_brate", "ul_brate", "rnti", "cqi",
+                      "ri", "dl_mcs", "dl_bler", "ul_mcs", "ul_bler", "phr", "bsr"]:
+                lte_metrics[k] = 0 if k != "bsr" else 0.0
             last_trace_time = 0.0
-        return jsonify(latest_metrics)
+        return jsonify(lte_metrics)
 
+
+@app.route("/lora/metrics")
+def metrics_lora():
+    """LoRa metrics from GNU Radio ZMQ sink."""
+    with lock:
+        data = dict(lora_metrics)
+    data["active"] = (data.get("last_seen", 0) > 0 and
+                      time.time() - data.get("last_seen", 0) < 10)
+    return jsonify(data)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Startup
+# ─────────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    # Start srsenb using pseudo-terminal (PTY)
-    pid, fd = pty.fork()
+    threading.Thread(target=csv_watcher,      daemon=True).start()
+    threading.Thread(target=lora_zmq_watcher, daemon=True).start()
 
-    if pid == 0:
-        # Child process runs srsenb with highest priority
-        os.execvp("nice", ["nice", "-n", "-20", SRSENB_PATH])
-    else:
-        # Parent process runs watcher threads and Flask web server
-        threading.Thread(
-            target=csv_watcher,
-            daemon=True
-        ).start()
+    with lock:
+        current_mode = "lte"
+        mode_status  = "starting"
+    _start_lte()
 
-        threading.Thread(
-            target=trace_watcher,
-            args=(fd,),
-            daemon=True
-        ).start()
+    import logging
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
-        import logging
-        log = logging.getLogger('werkzeug')
-        log.setLevel(logging.ERROR)
-
-        app.run(
-            host="0.0.0.0",
-            port=5000,
-            debug=False,
-            threaded=True
-        )
+    app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)

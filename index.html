@@ -1,889 +1,458 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>srsRAN LTE Dashboard</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenRAN Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg:        #0d1117;
+    --surface:   #161b22;
+    --surface2:  #1c2331;
+    --border:    #30363d;
+    --text:      #e6edf3;
+    --muted:     #8b949e;
+    --green:     #22c55e;
+    --red:       #ef4444;
+    --blue:      #3b82f6;
+    --cyan:      #06b6d4;
+    --orange:    #f97316;
+    --yellow:    #eab308;
+    --purple:    #a855f7;
+    --lora-accent: #f97316;
+    --lte-accent:  #3b82f6;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-size: 15px;
+    min-height: 100vh;
+  }
 
-    <style>
-        :root {
-            --bg: #0f1117;
-            --panel: #171b24;
-            --panel-2: #1d2330;
-            --border: #2a3142;
-            --text: #f3f6fb;
-            --muted: #9aa4b2;
-            --blue: #3fa9f5;
-            --cyan: #22d3ee;
-            --pink: #ff5c8a;
-            --green: #22c55e;
-            --amber: #f59e0b;
-            --red: #ef4444;
-            --purple: #a855f7;
-            --shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
-            --radius: 14px;
-        }
+  .mode-toggle-wrap { display: flex; align-items: center; gap: 10px; }
+  .mode-label { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+  .toggle-pill {
+    display: flex; background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 999px; padding: 4px; gap: 4px;
+  }
+  .toggle-btn {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 0.88rem; font-weight: 700; padding: 7px 20px;
+    border-radius: 999px; cursor: pointer; transition: color .2s; letter-spacing: .04em;
+  }
+  .toggle-btn.active { color: #fff; }
+  .toggle-btn.active.lte-btn  { background: var(--lte-accent); }
+  .toggle-btn.active.lora-btn { background: var(--lora-accent); }
+  .toggle-btn:disabled { cursor: not-allowed; opacity: .5; }
 
-        * {
-            box-sizing: border-box;
-        }
+  .dashboard { max-width: 1440px; margin: 0 auto; padding: 24px; }
+  .topbar {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    gap: 16px; margin-bottom: 24px; flex-wrap: wrap;
+  }
+  .title-wrap h1 { margin: 0; font-size: 2rem; font-weight: 800; letter-spacing: -0.5px; transition: color .3s; }
+  .title-wrap h1.mode-lte  { color: var(--lte-accent); }
+  .title-wrap h1.mode-lora { color: var(--lora-accent); }
+  .subtitle { margin-top: 6px; color: var(--muted); font-size: 0.92rem; }
 
-        body {
-            margin: 0;
-            font-family: Inter, Arial, sans-serif;
-            background: linear-gradient(180deg, #0b0d12 0%, #0f1117 100%);
-            color: var(--text);
-        }
+  .status-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .status-pill {
+    background: rgba(255,255,255,.03); border: 1px solid var(--border);
+    color: var(--muted); padding: 8px 14px; border-radius: 999px; font-size: 0.88rem;
+  }
+  .status-pill strong { color: var(--text); font-weight: 700; }
+  .status-live { display: inline-flex; align-items: center; gap: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px rgba(34,197,94,.8); flex-shrink: 0; }
+  .dot.yellow { background: var(--yellow); box-shadow: 0 0 10px rgba(234,179,8,.8); }
+  .dot.red    { background: var(--red);    box-shadow: 0 0 10px rgba(239,68,68,.8); }
+  .dot.orange { background: var(--orange); box-shadow: 0 0 10px rgba(249,115,22,.8); }
 
-        .dashboard {
-            max-width: 1400px;
-            margin: 0 auto;
-            padding: 24px;
-        }
+  .mode-banner {
+    display: none; background: var(--surface2); border: 1px solid var(--border);
+    border-left: 3px solid var(--yellow); border-radius: 10px;
+    padding: 12px 18px; margin-bottom: 18px; font-size: 0.92rem;
+    color: var(--yellow); align-items: center; gap: 10px;
+  }
+  .mode-banner.show { display: flex; }
 
-        .topbar {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            gap: 16px;
-            margin-bottom: 24px;
-            flex-wrap: wrap;
-        }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 20px; }
+  @media (max-width: 1100px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 560px)  { .grid { grid-template-columns: 1fr; } }
 
-        .title-wrap h1 {
-            margin: 0;
-            font-size: 2rem;
-            font-weight: 800;
-            letter-spacing: -0.5px;
-        }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 20px 22px; position: relative; overflow: hidden;
+  }
+  .card::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+    border-radius: 14px 14px 0 0; background: var(--accent, var(--blue));
+  }
+  .accent-blue   { --accent: var(--blue);   }
+  .accent-green  { --accent: var(--green);  }
+  .accent-cyan   { --accent: var(--cyan);   }
+  .accent-purple { --accent: var(--purple); }
+  .accent-orange { --accent: var(--orange); }
+  .accent-yellow { --accent: var(--yellow); }
+  .accent-red    { --accent: var(--red);    }
 
-        .subtitle {
-            margin-top: 8px;
-            color: var(--muted);
-            font-size: 0.95rem;
-        }
+  .card-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; margin-bottom: 10px; }
+  .card-value { font-size: 2rem; font-weight: 800; line-height: 1; color: var(--text); transition: color .3s; }
+  .card-unit  { font-size: 0.85rem; color: var(--muted); margin-top: 6px; }
 
-        .status-bar {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 12px;
-        }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; }
+  @media (max-width: 900px) { .panels { grid-template-columns: 1fr; } }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; }
+  .panel-title { font-size: 0.92rem; font-weight: 700; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+  .panel-subtitle { font-size: 0.8rem; color: var(--muted); margin-bottom: 16px; }
+  canvas { max-height: 200px; }
 
-        .status-pill {
-            background: rgba(255, 255, 255, 0.03);
-            border: 1px solid var(--border);
-            color: var(--muted);
-            padding: 10px 14px;
-            border-radius: 999px;
-            font-size: 0.9rem;
-        }
+  .detail-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 20px; }
+  .snapshot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; margin-top: 12px; }
+  .snapshot-item { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .snapshot-item span:first-child { display: block; font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; margin-bottom: 6px; }
+  .snapshot-item span:last-child  { display: block; font-size: 1.1rem; font-weight: 700; color: var(--text); }
 
-        .status-pill strong {
-            color: var(--text);
-            font-weight: 700;
-        }
+  .cpu-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+  @media (max-width: 600px) { .cpu-grid { grid-template-columns: repeat(2,1fr); } }
+  .cpu-item { display: flex; flex-direction: column; gap: 5px; }
+  .cpu-label { font-size: 0.75rem; color: var(--muted); }
+  .cpu-bar-bg { height: 8px; border-radius: 4px; background: var(--surface2); overflow: hidden; }
+  .cpu-bar-fill { height: 100%; border-radius: 4px; background: var(--blue); transition: width .5s ease; }
+  .cpu-val { font-size: 0.82rem; font-weight: 700; color: var(--text); }
 
-        .status-live {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-        }
+  .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px; color: var(--muted); gap: 12px; text-align: center; }
+  .empty-icon { font-size: 3rem; opacity: .4; }
+  .empty-state p { font-size: 0.92rem; max-width: 320px; line-height: 1.6; }
 
-        .dot {
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            background: var(--green);
-            box-shadow: 0 0 12px rgba(34, 197, 94, 0.8);
-        }
+  .lora-node-badge {
+    display: inline-block; background: rgba(249,115,22,.15);
+    border: 1px solid rgba(249,115,22,.4); color: var(--orange);
+    padding: 2px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 700; margin-left: 8px;
+  }
 
-        .grid {
-            display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 16px;
-            margin-bottom: 24px;
-        }
-
-        .card {
-            background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
-            border: 1px solid var(--border);
-            border-radius: var(--radius);
-            padding: 18px;
-            box-shadow: var(--shadow);
-            min-height: 128px;
-            position: relative;
-            overflow: hidden;
-        }
-
-        .card::before {
-            content: "";
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 4px;
-            background: var(--accent, var(--blue));
-        }
-
-        .card-label {
-            color: var(--muted);
-            font-size: 0.9rem;
-            margin-bottom: 14px;
-        }
-
-        .card-value {
-            font-size: 1.9rem;
-            font-weight: 800;
-            line-height: 1.1;
-            margin-bottom: 10px;
-            word-break: break-word;
-        }
-
-        .card-subtext {
-            color: var(--muted);
-            font-size: 0.85rem;
-        }
-
-        .accent-blue {
-            --accent: var(--blue);
-        }
-
-        .accent-cyan {
-            --accent: var(--cyan);
-        }
-
-        .accent-pink {
-            --accent: var(--pink);
-        }
-
-        .accent-amber {
-            --accent: var(--amber);
-        }
-
-        .accent-purple {
-            --accent: var(--purple);
-        }
-
-        .accent-green {
-            --accent: var(--green);
-        }
-
-        .panel {
-            background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
-            border: 1px solid var(--border);
-            border-radius: var(--radius);
-            box-shadow: var(--shadow);
-            padding: 20px;
-            margin-bottom: 24px;
-        }
-
-        .panel-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 12px;
-            margin-bottom: 18px;
-            flex-wrap: wrap;
-        }
-
-        .panel-title {
-            font-size: 1.1rem;
-            font-weight: 700;
-        }
-
-        .panel-subtitle {
-            color: var(--muted);
-            font-size: 0.9rem;
-            margin-top: 4px;
-        }
-
-        .chart-wrap {
-            position: relative;
-            height: 360px;
-        }
-
-        .two-col {
-            display: grid;
-            grid-template-columns: 1.2fr 1fr;
-            gap: 24px;
-        }
-
-        .mini-list {
-            display: grid;
-            gap: 12px;
-        }
-
-        .mini-item {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 12px;
-            padding: 12px 14px;
-            background: rgba(255, 255, 255, 0.02);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-        }
-
-        .mini-item span:first-child {
-            color: var(--muted);
-        }
-
-        .health-good {
-            color: var(--green);
-            font-weight: 700;
-        }
-
-        .health-warn {
-            color: var(--amber);
-            font-weight: 700;
-        }
-
-        .health-bad {
-            color: var(--red);
-            font-weight: 700;
-        }
-
-        .snapshot-section {
-            margin-top: 24px;
-        }
-
-        .snapshot-panel {
-            max-width: 100%;
-        }
-
-        .snapshot-header {
-            justify-content: center;
-            text-align: center;
-        }
-
-        .snapshot-list {
-            max-width: 760px;
-            margin: 0 auto;
-        }
-
-        .snapshot-item {
-            flex-direction: column;
-            justify-content: center;
-            align-items: center;
-            text-align: center;
-            gap: 8px;
-            min-height: 96px;
-        }
-
-        .snapshot-item span {
-            flex: unset;
-        }
-
-        .snapshot-item span:first-child {
-            color: var(--muted);
-            font-size: 0.95rem;
-        }
-
-        .snapshot-item span:last-child {
-            color: var(--text);
-            font-size: 1.4rem;
-            font-weight: 700;
-        }
-
-        @media (max-width: 1200px) {
-            .grid {
-                grid-template-columns: repeat(3, minmax(0, 1fr));
-            }
-
-            .two-col {
-                grid-template-columns: 1fr;
-            }
-        }
-
-        @media (max-width: 800px) {
-            .grid {
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-            }
-
-            .chart-wrap {
-                height: 300px;
-            }
-        }
-
-        @media (max-width: 560px) {
-            .grid {
-                grid-template-columns: 1fr;
-            }
-
-            .dashboard {
-                padding: 16px;
-            }
-
-            .title-wrap h1 {
-                font-size: 1.6rem;
-            }
-
-            .card-value {
-                font-size: 1.6rem;
-            }
-
-            .snapshot-item span:last-child {
-                font-size: 1.2rem;
-            }
-        }
-    </style>
+  .lte-section  { display: none; }
+  .lora-section { display: none; }
+  body.mode-lte  .lte-section  { display: block; }
+  body.mode-lte  .lte-panel    { display: block; }
+  body.mode-lora .lora-section { display: block; }
+  body.mode-lora .lora-panel   { display: block; }
+  .lte-panel  { display: none; }
+  .lora-panel { display: none; }
+</style>
 </head>
+<body class="mode-lte">
+<div class="dashboard">
 
-<body>
-    <div class="dashboard">
-        <div class="topbar">
-            <div class="title-wrap">
-                <h1>LTE Dashboard</h1>
-                <div class="subtitle">Live network, process, and CPU telemetry</div>
-            </div>
-
-            <div class="status-bar">
-                <div class="status-pill status-live">
-                    <span class="dot"></span>
-                    <strong>Live</strong>
-                </div>
-                <div class="status-pill">Time: <strong id="lastUpdate">--</strong></div>
-                <div class="status-pill">Collector: <strong id="systemStatus">Idle</strong></div>
-            </div>
+  <div class="topbar">
+    <div class="title-wrap">
+      <h1 id="dashTitle" class="mode-lte">LTE Dashboard</h1>
+      <div class="subtitle" id="dashSubtitle">Live network, process, and CPU telemetry — srsENB</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:12px;align-items:flex-end;">
+      <div class="mode-toggle-wrap">
+        <span class="mode-label">Mode</span>
+        <div class="toggle-pill">
+          <button class="toggle-btn lte-btn active" id="btnLTE"  onclick="switchMode('lte')">📡 LTE</button>
+          <button class="toggle-btn lora-btn"        id="btnLoRa" onclick="switchMode('lora')">🌐 LoRa</button>
         </div>
-
-        <div class="grid">
-            <div class="card accent-blue">
-                <div class="card-label">Connected UE</div>
-                <div class="card-value" id="nof_ue">0</div>
-                <div class="card-subtext">Active user equipment</div>
-            </div>
-
-            <div class="card accent-cyan">
-                <div class="card-label">DL Bitrate</div>
-                <div class="card-value" id="dl_brate">0.00 Mbps</div>
-                <div class="card-subtext">Downlink throughput</div>
-            </div>
-
-            <div class="card accent-pink">
-                <div class="card-label">UL Bitrate</div>
-                <div class="card-value" id="ul_brate">0.00 Mbps</div>
-                <div class="card-subtext">Uplink throughput</div>
-            </div>
-
-            <div class="card accent-amber">
-                <div class="card-label">System Load</div>
-                <div class="card-value" id="system_load">0.00%</div>
-                <div class="card-subtext" id="systemLoadHealth">Healthy</div>
-            </div>
-
-            <div class="card accent-purple">
-                <div class="card-label">System Memory</div>
-                <div class="card-value" id="sys_mem">0.00%</div>
-                <div class="card-subtext" id="sysMemHealth">Healthy</div>
-            </div>
-
-            <div class="card accent-green">
-                <div class="card-label">Process RAM</div>
-                <div class="card-value" id="proc_rmem">0.00%</div>
-                <div class="card-subtext" id="procRmemKb">0 kB resident</div>
-            </div>
-
-            <div class="card accent-blue">
-                <div class="card-label">Virtual Memory</div>
-                <div class="card-value" id="proc_vmem_kB">0 kB</div>
-                <div class="card-subtext">Process virtual memory</div>
-            </div>
-
-            <div class="card accent-pink">
-                <div class="card-label">Thread Count</div>
-                <div class="card-value" id="thread_count">0</div>
-                <div class="card-subtext">Active process threads</div>
-            </div>
+      </div>
+      <div class="status-bar">
+        <div class="status-pill status-live">
+          <span class="dot" id="liveDot"></span>
+          <strong id="liveLabel">Live</strong>
         </div>
+        <div class="status-pill">Time: <strong id="lastUpdate">--</strong></div>
+        <div class="status-pill">Mode: <strong id="modeStatus">LTE</strong></div>
+        <div class="status-pill">State: <strong id="procStatus">Starting…</strong></div>
+      </div>
+    </div>
+  </div>
 
-        <div class="panel">
-            <div class="panel-header">
-                <div>
-                    <div class="panel-title">Throughput Trend</div>
-                    <div class="panel-subtitle">Real-time DL and UL bitrate</div>
-                </div>
-            </div>
+  <div class="mode-banner" id="modeBanner">
+    <span class="dot yellow"></span>
+    <span id="bannerText">Switching mode…</span>
+  </div>
 
-            <div class="chart-wrap">
-                <canvas id="throughputChart"></canvas>
-            </div>
-        </div>
-
-        <div class="two-col">
-            <div class="panel">
-                <div class="panel-header">
-                    <div>
-                        <div class="panel-title">CPU Core Usage</div>
-                        <div class="panel-subtitle">Current load across CPU cores</div>
-                    </div>
-                </div>
-
-                <div class="chart-wrap">
-                    <canvas id="cpuChart"></canvas>
-                </div>
-            </div>
-
-            <div class="panel">
-                <div class="panel-header">
-                    <div>
-                        <div class="panel-title">Telemetry Details</div>
-                        <div class="panel-subtitle">Latest metrics summary</div>
-                    </div>
-                </div>
-
-                <div class="mini-list">
-                    <div class="mini-item">
-                        <span>Average CPU</span>
-                        <span id="avgCpu">0.00%</span>
-                    </div>
-                    <div class="mini-item">
-                        <span>Highest CPU Core</span>
-                        <span id="peakCpu">CPU-0 (0.00%)</span>
-                    </div>
-                    <div class="mini-item">
-                        <span>Total Throughput</span>
-                        <span id="totalThroughput">0.00 Mbps</span>
-                    </div>
-                    <div class="mini-item">
-                        <span>System Load Status</span>
-                        <span id="systemLoadStatus" class="health-good">Healthy</span>
-                    </div>
-                    <div class="mini-item">
-                        <span>Memory Status</span>
-                        <span id="memoryStatus" class="health-good">Healthy</span>
-                    </div>
-                    <div class="mini-item">
-                        <span>Data Timestamp</span>
-                        <span id="sampleTime">--</span>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- LTE Trace Metrics Section -->
-        <div class="panel" id="tracePanel" style="display: none; overflow-x: auto;">
-            <div class="panel-header">
-                <div>
-                    <div class="panel-title" style="color: var(--cyan); display: flex; align-items: center; gap: 8px;">
-                        <span class="dot"></span>
-                        LTE Trace Metrics (Live)
-                    </div>
-                    <div class="panel-subtitle">Real-time PHY & MAC layers telemetry from srsenb</div>
-                </div>
-                <div class="status-pill" style="border-color: var(--cyan); color: var(--cyan);">
-                    RNTI: <strong id="trace_rnti" style="color: var(--text);">--</strong>
-                </div>
-            </div>
-
-            <table
-                style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.95rem; margin-top: 10px;">
-                <thead>
-                    <tr style="border-bottom: 2px solid var(--border); color: var(--muted); height: 40px;">
-                        <th style="padding: 8px;">PCI</th>
-                        <th style="padding: 8px;">CQI</th>
-                        <th style="padding: 8px;">RI</th>
-                        <th style="padding: 8px;">DL MCS</th>
-                        <th style="padding: 8px;">DL BLER</th>
-                        <th style="padding: 8px;">UL MCS</th>
-                        <th style="padding: 8px;">UL BLER</th>
-                        <th style="padding: 8px;">PHR</th>
-                        <th style="padding: 8px;">BSR</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr
-                        style="height: 50px; font-weight: 700; font-size: 1.1rem; border-bottom: 1px solid rgba(255,255,255,0.05);">
-                        <td id="trace_pci" style="padding: 8px; color: var(--text);">--</td>
-                        <td id="trace_cqi" style="padding: 8px; color: var(--green);">--</td>
-                        <td id="trace_ri" style="padding: 8px; color: var(--blue);">--</td>
-                        <td id="trace_dl_mcs" style="padding: 8px; color: var(--text);">--</td>
-                        <td id="trace_dl_bler" style="padding: 8px; color: var(--pink);">--</td>
-                        <td id="trace_ul_mcs" style="padding: 8px; color: var(--text);">--</td>
-                        <td id="trace_ul_bler" style="padding: 8px; color: var(--pink);">--</td>
-                        <td id="trace_phr" style="padding: 8px; color: var(--amber);">--</td>
-                        <td id="trace_bsr" style="padding: 8px; color: var(--purple);">--</td>
-                    </tr>
-                </tbody>
-            </table>
-        </div>
-
-        <div class="panel" id="noTracePanel" style="padding: 30px; text-align: center;">
-            <div
-                style="font-size: 1.2rem; font-weight: 700; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 10px;">
-                <span class="dot"
-                    style="background: var(--amber); box-shadow: 0 0 12px rgba(245, 158, 11, 0.6); animation: pulse 1.5s infinite alternate;"></span>
-                Waiting for Active UE Connection...
-            </div>
-            <div style="color: rgba(255,255,255,0.4); font-size: 0.9rem; margin-top: 8px;">
-                Start your UE/modem to begin capturing live phy-layer traces.
-            </div>
-        </div>
-
-        <style>
-            @keyframes pulse {
-                from {
-                    opacity: 0.4;
-                }
-
-                to {
-                    opacity: 1;
-                }
-            }
-        </style>
-
-        <div class="snapshot-section">
-            <div class="panel snapshot-panel">
-                <div class="panel-header snapshot-header">
-                    <div>
-                        <div class="panel-title">Current Snapshot</div>
-                        <div class="panel-subtitle">Latest metrics summary</div>
-                    </div>
-                </div>
-
-                <div class="mini-list snapshot-list">
-                    <div class="mini-item snapshot-item">
-                        <span>Connected UE</span>
-                        <span id="snapshotUe">0</span>
-                    </div>
-                    <div class="mini-item snapshot-item">
-                        <span>Total Throughput</span>
-                        <span id="snapshotTotalTp">0.00 Mbps</span>
-                    </div>
-                    <div class="mini-item snapshot-item">
-                        <span>Last Sample Time</span>
-                        <span id="snapshotTime">--</span>
-                    </div>
-                </div>
-            </div>
-        </div>
+  <!-- LTE SECTION -->
+  <div class="lte-section">
+    <div class="grid">
+      <div class="card accent-blue">
+        <div class="card-label">Connected UE</div>
+        <div class="card-value" id="nof_ue">0</div>
+        <div class="card-unit">devices</div>
+      </div>
+      <div class="card accent-green">
+        <div class="card-label">DL Bitrate</div>
+        <div class="card-value" id="dl_brate">0.00</div>
+        <div class="card-unit">Mbps</div>
+      </div>
+      <div class="card accent-cyan">
+        <div class="card-label">UL Bitrate</div>
+        <div class="card-value" id="ul_brate">0.00</div>
+        <div class="card-unit">Mbps</div>
+      </div>
+      <div class="card accent-purple">
+        <div class="card-label">System Load</div>
+        <div class="card-value" id="system_load">0.00</div>
+        <div class="card-unit">%</div>
+      </div>
     </div>
 
-    <script>
-        const historyLimit = 120;
+    <div class="panels">
+      <div class="panel lte-panel">
+        <div class="panel-title" style="color:var(--blue)"><span class="dot"></span> DL / UL Throughput</div>
+        <div class="panel-subtitle">Mbps over time</div>
+        <canvas id="bitrateChart"></canvas>
+      </div>
+      <div class="panel lte-panel">
+        <div class="panel-title" style="color:var(--cyan)"><span class="dot" style="background:var(--cyan);box-shadow:0 0 10px rgba(6,182,212,.8)"></span> CPU Usage per Core</div>
+        <div class="panel-subtitle">Percent utilisation</div>
+        <div class="cpu-grid" id="cpuGrid"></div>
+      </div>
+    </div>
 
-        function formatPercent(value) {
-            return `${Number(value || 0).toFixed(2)}%`;
-        }
+    <div class="detail-panel lte-panel" id="tracePanelWrap">
+      <div class="panel-title" style="color:var(--cyan)"><span class="dot" style="background:var(--cyan);box-shadow:0 0 10px rgba(6,182,212,.8)"></span> LTE Trace Metrics (Live)</div>
+      <div class="panel-subtitle">Real-time PHY &amp; MAC telemetry from srsenb</div>
+      <div id="tracePanel" style="display:none">
+        <div class="snapshot-grid">
+          <div class="snapshot-item"><span>PCI</span><span id="t_pci">--</span></div>
+          <div class="snapshot-item"><span>RNTI</span><span id="t_rnti">--</span></div>
+          <div class="snapshot-item"><span>CQI</span><span id="t_cqi">--</span></div>
+          <div class="snapshot-item"><span>RI</span><span id="t_ri">--</span></div>
+          <div class="snapshot-item"><span>DL MCS</span><span id="t_dl_mcs">--</span></div>
+          <div class="snapshot-item"><span>DL BLER</span><span id="t_dl_bler">--%</span></div>
+          <div class="snapshot-item"><span>UL MCS</span><span id="t_ul_mcs">--</span></div>
+          <div class="snapshot-item"><span>UL BLER</span><span id="t_ul_bler">--%</span></div>
+          <div class="snapshot-item"><span>PHR</span><span id="t_phr">--</span></div>
+          <div class="snapshot-item"><span>BSR</span><span id="t_bsr">--</span></div>
+        </div>
+      </div>
+      <div id="noTracePanel" class="empty-state">
+        <div class="empty-icon">📶</div>
+        <p>Waiting for UE connection… Trace metrics will appear when a device attaches to the eNB.</p>
+      </div>
+    </div>
 
-        function formatMbps(value) {
-            return `${Number(value || 0).toFixed(2)} Mbps`;
-        }
+    <div class="detail-panel lte-panel">
+      <div class="panel-title" style="color:var(--purple)"><span class="dot" style="background:var(--purple);box-shadow:0 0 10px rgba(168,85,247,.8)"></span> Memory &amp; Process</div>
+      <div class="panel-subtitle">srsENB process and system memory</div>
+      <div class="snapshot-grid">
+        <div class="snapshot-item"><span>RSS Memory</span><span id="proc_rmem_kB">-- kB</span></div>
+        <div class="snapshot-item"><span>Virtual Mem</span><span id="proc_vmem_kB">-- kB</span></div>
+        <div class="snapshot-item"><span>System Mem</span><span id="sys_mem">--%</span></div>
+        <div class="snapshot-item"><span>Threads</span><span id="thread_count">--</span></div>
+      </div>
+    </div>
+  </div>
 
-        function formatKB(value) {
-            const num = Number(value || 0);
+  <!-- LoRa SECTION -->
+  <div class="lora-section">
+    <div class="grid">
+      <div class="card accent-orange">
+        <div class="card-label">Node ID</div>
+        <div class="card-value" id="lora_node" style="font-size:1.4rem">--</div>
+        <div class="card-unit">last heard</div>
+      </div>
+      <div class="card accent-yellow">
+        <div class="card-label">Packet Count</div>
+        <div class="card-value" id="lora_pkts">0</div>
+        <div class="card-unit">received</div>
+      </div>
+      <div class="card accent-cyan">
+        <div class="card-label">Spreading Factor</div>
+        <div class="card-value" id="lora_sf">--</div>
+        <div class="card-unit">SF</div>
+      </div>
+      <div class="card accent-purple">
+        <div class="card-label">Bandwidth</div>
+        <div class="card-value" id="lora_bw">--</div>
+        <div class="card-unit">kHz</div>
+      </div>
+    </div>
 
-            if (num >= 1024 * 1024) {
-                return `${(num / (1024 * 1024)).toFixed(2)} GB`;
-            }
+    <div class="panels">
+      <div class="panel lora-panel">
+        <div class="panel-title" style="color:var(--orange)"><span class="dot orange"></span> Packet Rate</div>
+        <div class="panel-subtitle">Packets per 5-second window</div>
+        <canvas id="loraRateChart"></canvas>
+      </div>
+      <div class="panel lora-panel">
+        <div class="panel-title" style="color:var(--yellow)"><span class="dot yellow"></span> Signal Quality</div>
+        <div class="panel-subtitle">SNR over time</div>
+        <canvas id="loraSnrChart"></canvas>
+      </div>
+    </div>
 
-            if (num >= 1024) {
-                return `${(num / 1024).toFixed(2)} MB`;
-            }
+    <div class="detail-panel lora-panel">
+      <div class="panel-title" style="color:var(--orange)">
+        <span class="dot orange"></span> LoRa Frame Details
+        <span class="lora-node-badge" id="loraNodeBadge">--</span>
+      </div>
+      <div class="panel-subtitle">Decoded metadata from GNU Radio ZMQ sink</div>
+      <div id="loraActivePanel">
+        <div class="snapshot-grid">
+          <div class="snapshot-item"><span>Sequence</span><span id="l_seq">--</span></div>
+          <div class="snapshot-item"><span>Frequency</span><span id="l_freq">--</span></div>
+          <div class="snapshot-item"><span>SF</span><span id="l_sf">--</span></div>
+          <div class="snapshot-item"><span>BW</span><span id="l_bw">--</span></div>
+          <div class="snapshot-item"><span>TX Power</span><span id="l_txpow">--</span></div>
+          <div class="snapshot-item"><span>RSSI</span><span id="l_rssi">--</span></div>
+          <div class="snapshot-item"><span>SNR</span><span id="l_snr">--</span></div>
+          <div class="snapshot-item"><span>Last Seen</span><span id="l_lastseen">--</span></div>
+        </div>
+      </div>
+      <div id="loraIdlePanel" class="empty-state">
+        <div class="empty-icon">📡</div>
+        <p>Waiting for LoRa packets… GNU Radio is running and listening on <strong id="loraFreqLabel">--</strong> MHz.</p>
+      </div>
+    </div>
+  </div>
 
-            return `${num.toFixed(0)} kB`;
-        }
+</div>
+<script>
+const CHART_POINTS = 60;
+function makeChart(id, datasets, opts={}) {
+  const ctx = document.getElementById(id);
+  if (!ctx) return null;
+  return new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: Array(CHART_POINTS).fill(''),
+      datasets: datasets.map(d => ({
+        label: d.label, data: Array(CHART_POINTS).fill(null),
+        borderColor: d.color, backgroundColor: d.bg||'transparent',
+        borderWidth: 2, pointRadius: 0, tension: 0.4, fill: d.fill||false,
+      }))
+    },
+    options: {
+      animation: false, responsive: true,
+      interaction: { mode:'index', intersect:false },
+      plugins: { legend: { labels: { color:'#8b949e', font:{size:11} } } },
+      scales: {
+        x: { display: false },
+        y: { ticks:{color:'#8b949e',font:{size:11}}, grid:{color:'rgba(255,255,255,.05)'}, min:0, ...(opts.yMax?{max:opts.yMax}:{}) }
+      }
+    }
+  });
+}
+function pushChart(chart, values) {
+  chart.data.datasets.forEach((ds,i) => { ds.data.push(values[i]??null); if(ds.data.length>CHART_POINTS) ds.data.shift(); });
+  chart.data.labels.push(''); if(chart.data.labels.length>CHART_POINTS) chart.data.labels.shift();
+  chart.update('none');
+}
+const bitrateChart  = makeChart('bitrateChart',  [{label:'DL (Mbps)',color:'#3b82f6',bg:'rgba(59,130,246,.08)',fill:true},{label:'UL (Mbps)',color:'#22c55e',bg:'rgba(34,197,94,.08)',fill:true}]);
+const loraRateChart = makeChart('loraRateChart', [{label:'Pkts/5s',color:'#f97316',bg:'rgba(249,115,22,.1)',fill:true}]);
+const loraSnrChart  = makeChart('loraSnrChart',  [{label:'SNR (dB)',color:'#eab308',bg:'rgba(234,179,8,.08)',fill:true}]);
 
-        function getHealth(value) {
-            const n = Number(value || 0);
+const cpuGrid = document.getElementById('cpuGrid');
+for (let i=0;i<8;i++) {
+  const d=document.createElement('div'); d.className='cpu-item';
+  d.innerHTML=`<span class="cpu-label">CPU ${i}</span><div class="cpu-bar-bg"><div class="cpu-bar-fill" id="cpuBar${i}" style="width:0%"></div></div><span class="cpu-val" id="cpuVal${i}">0%</span>`;
+  cpuGrid.appendChild(d);
+}
 
-            if (n >= 85) return { text: 'Critical', className: 'health-bad' };
-            if (n >= 60) return { text: 'Warning', className: 'health-warn' };
-            return { text: 'Healthy', className: 'health-good' };
-        }
+let currentMode='lte', lastLoraCount=0, loraRateWindow=0, switching=false;
+function setV(id,v){const e=document.getElementById(id);if(e)e.textContent=v;}
+function fmt2(n){return Number(n).toFixed(2);}
+function fmtAge(ts){if(!ts)return'never';const s=Math.round(Date.now()/1000-ts);if(s<2)return'just now';if(s<60)return`${s}s ago`;return`${Math.floor(s/60)}m ago`;}
 
-        function average(arr) {
-            if (!arr.length) return 0;
-            return arr.reduce((sum, v) => sum + v, 0) / arr.length;
-        }
+async function switchMode(mode) {
+  if (mode===currentMode||switching) return;
+  switching=true;
+  document.getElementById('btnLTE').disabled=true;
+  document.getElementById('btnLoRa').disabled=true;
+  const banner=document.getElementById('modeBanner');
+  document.getElementById('bannerText').textContent=`Switching to ${mode.toUpperCase()} — stopping current process…`;
+  banner.classList.add('show');
+  try {
+    const res=await fetch('/api/mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode})});
+    const data=await res.json();
+    if(!data.ok){document.getElementById('bannerText').textContent='Error: '+data.error;setTimeout(()=>{banner.classList.remove('show');},4000);switching=false;document.getElementById('btnLTE').disabled=false;document.getElementById('btnLoRa').disabled=false;return;}
+  } catch(e) {document.getElementById('bannerText').textContent='Network error';setTimeout(()=>{banner.classList.remove('show');},4000);switching=false;document.getElementById('btnLTE').disabled=false;document.getElementById('btnLoRa').disabled=false;return;}
+  const poll=setInterval(async()=>{
+    try{
+      const r=await fetch('/api/status');const st=await r.json();
+      document.getElementById('bannerText').textContent=`${st.mode.toUpperCase()} — ${st.status}…`;
+      if(st.mode===mode&&(st.status==='running'||st.status==='error')){
+        clearInterval(poll);switching=false;currentMode=mode;applyMode(mode);
+        banner.classList.remove('show');document.getElementById('btnLTE').disabled=false;document.getElementById('btnLoRa').disabled=false;
+      }
+    }catch(e){}
+  },800);
+}
 
-        const throughputCanvas = document.getElementById('throughputChart');
-        const cpuCanvas = document.getElementById('cpuChart');
+function applyMode(mode) {
+  document.body.className=`mode-${mode}`;
+  const h1=document.getElementById('dashTitle'); h1.className=`mode-${mode}`;
+  const btnLTE=document.getElementById('btnLTE'), btnLoRa=document.getElementById('btnLoRa');
+  if(mode==='lte'){btnLTE.classList.add('active');btnLoRa.classList.remove('active');h1.textContent='LTE Dashboard';setV('dashSubtitle','Live network, process, and CPU telemetry — srsENB');setV('modeStatus','LTE');}
+  else{btnLoRa.classList.add('active');btnLTE.classList.remove('active');h1.textContent='LoRa Dashboard';setV('dashSubtitle','Live packet monitoring — GNU Radio LoRa Rx');setV('modeStatus','LoRa');}
+}
 
-        let throughputChart = null;
-        let cpuChart = null;
+async function fetchLTE() {
+  if(currentMode!=='lte') return;
+  try{
+    const r=await fetch('/metrics'); const data=await r.json();
+    const nofUe=parseInt(data.nof_ue)||0;
+    setV('nof_ue',nofUe); setV('dl_brate',fmt2(data.dl_brate)); setV('ul_brate',fmt2(data.ul_brate)); setV('system_load',fmt2(data.system_load));
+    setV('proc_rmem_kB',(data.proc_rmem_kB||0).toLocaleString()+' kB'); setV('proc_vmem_kB',(data.proc_vmem_kB||0).toLocaleString()+' kB');
+    setV('sys_mem',fmt2(data.sys_mem)+'%'); setV('thread_count',data.thread_count||0);
+    for(let i=0;i<8;i++){const val=parseFloat(data[`cpu_${i}`])||0;const bar=document.getElementById(`cpuBar${i}`);const lbl=document.getElementById(`cpuVal${i}`);if(bar)bar.style.width=Math.min(val,100)+'%';if(lbl)lbl.textContent=val.toFixed(1)+'%';}
+    if(bitrateChart) pushChart(bitrateChart,[data.dl_brate,data.ul_brate]);
+    if(data.rnti&&data.rnti>0&&nofUe>0){
+      document.getElementById('tracePanel').style.display='block'; document.getElementById('noTracePanel').style.display='none';
+      setV('t_pci',data.pci); setV('t_rnti','0x'+parseInt(data.rnti).toString(16).toUpperCase());
+      setV('t_cqi',data.cqi); setV('t_ri',data.ri); setV('t_dl_mcs',data.dl_mcs); setV('t_dl_bler',data.dl_bler+'%');
+      setV('t_ul_mcs',data.ul_mcs); setV('t_ul_bler',data.ul_bler+'%'); setV('t_phr',data.phr); setV('t_bsr',data.bsr);
+    } else { document.getElementById('tracePanel').style.display='none'; document.getElementById('noTracePanel').style.display='flex'; }
+    setV('lastUpdate',new Date().toLocaleTimeString());
+  }catch(e){}
+}
 
-        function initCharts() {
-            if (!window.Chart) {
-                console.error('Chart.js failed to load.');
-                return;
-            }
+async function fetchLoRa() {
+  if(currentMode!=='lora') return;
+  try{
+    const r=await fetch('/lora/metrics'); const data=await r.json();
+    const pkts=parseInt(data.packet_count)||0; const delta=pkts-lastLoraCount; lastLoraCount=pkts; loraRateWindow+=delta;
+    setV('lora_node',data.node||'--'); setV('lora_pkts',pkts);
+    setV('lora_sf',data.sf||'--'); setV('lora_bw',data.bw?(data.bw/1000).toFixed(0)+' kHz':'--');
+    const badge=document.getElementById('loraNodeBadge'); if(badge) badge.textContent=data.node||'--';
+    if(data.active){
+      document.getElementById('loraActivePanel').style.display='block'; document.getElementById('loraIdlePanel').style.display='none';
+      setV('l_seq',data.seq); setV('l_freq',data.freq?(data.freq/1e6).toFixed(3)+' MHz':'--');
+      setV('l_sf',data.sf||'--'); setV('l_bw',data.bw?(data.bw/1000).toFixed(0)+' kHz':'--');
+      setV('l_txpow',(data.txPower||0)+' dBm'); setV('l_rssi',(data.rssi||0)+' dBm');
+      setV('l_snr',fmt2(data.snr)+' dB'); setV('l_lastseen',fmtAge(data.last_seen));
+      setV('loraFreqLabel',data.freq?(data.freq/1e6).toFixed(3):'--');
+      if(loraSnrChart) pushChart(loraSnrChart,[parseFloat(data.snr)||0]);
+    } else { document.getElementById('loraActivePanel').style.display='none'; document.getElementById('loraIdlePanel').style.display='flex'; if(loraSnrChart) pushChart(loraSnrChart,[null]); }
+    setV('lastUpdate',new Date().toLocaleTimeString());
+  }catch(e){}
+}
 
-            const throughputCtx = throughputCanvas.getContext('2d');
-            const cpuCtx = cpuCanvas.getContext('2d');
+setInterval(()=>{if(currentMode==='lora'&&loraRateChart){pushChart(loraRateChart,[loraRateWindow]);loraRateWindow=0;}},5000);
 
-            throughputChart = new Chart(throughputCtx, {
-                type: 'line',
-                data: {
-                    labels: [],
-                    datasets: [
-                        {
-                            label: 'DL Mbps',
-                            data: [],
-                            borderColor: '#22d3ee',
-                            backgroundColor: 'rgba(34, 211, 238, 0.1)',
-                            fill: true,
-                            tension: 0.35,
-                            borderWidth: 3,
-                            pointRadius: 0,
-                            pointHoverRadius: 4
-                        },
-                        {
-                            label: 'UL Mbps',
-                            data: [],
-                            borderColor: '#ff5c8a',
-                            backgroundColor: 'rgba(255, 92, 138, 0.1)',
-                            fill: true,
-                            tension: 0.35,
-                            borderWidth: 3,
-                            pointRadius: 0,
-                            pointHoverRadius: 4
-                        }
-                    ]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    interaction: {
-                        mode: 'index',
-                        intersect: false
-                    },
-                    plugins: {
-                        legend: {
-                            labels: {
-                                color: '#d7deea'
-                            }
-                        },
-                        tooltip: {
-                            backgroundColor: '#111827',
-                            titleColor: '#f3f6fb',
-                            bodyColor: '#d7deea',
-                            borderColor: '#2a3142',
-                            borderWidth: 1
-                        }
-                    },
-                    scales: {
-                        x: {
-                            ticks: {
-                                color: '#9aa4b2',
-                                maxTicksLimit: 8
-                            },
-                            grid: {
-                                color: 'rgba(154, 164, 178, 0.08)'
-                            }
-                        },
-                        y: {
-                            beginAtZero: true,
-                            ticks: {
-                                color: '#9aa4b2'
-                            },
-                            grid: {
-                                color: 'rgba(154, 164, 178, 0.08)'
-                            }
-                        }
-                    }
-                }
-            });
+async function fetchStatus() {
+  try{
+    const r=await fetch('/api/status'); const st=await r.json();
+    const dot=document.getElementById('liveDot'), lbl=document.getElementById('liveLabel');
+    if(st.status==='running'){dot.className='dot';lbl.textContent='Live';}
+    else if(st.status==='starting'||st.status==='stopping'){dot.className='dot yellow';lbl.textContent=st.status==='starting'?'Starting…':'Stopping…';}
+    else if(st.status==='error'){dot.className='dot red';lbl.textContent='Error';}
+    else{dot.className='dot red';lbl.textContent='Stopped';}
+    setV('procStatus',st.status.charAt(0).toUpperCase()+st.status.slice(1));
+    if(!switching&&st.mode!==currentMode){currentMode=st.mode;applyMode(st.mode);}
+  }catch(e){}
+}
 
-            cpuChart = new Chart(cpuCtx, {
-                type: 'bar',
-                data: {
-                    labels: ['CPU 0', 'CPU 1', 'CPU 2', 'CPU 3', 'CPU 4', 'CPU 5', 'CPU 6', 'CPU 7'],
-                    datasets: [{
-                        label: 'CPU %',
-                        data: [0, 0, 0, 0, 0, 0, 0, 0],
-                        backgroundColor: [
-                            '#3fa9f5',
-                            '#22d3ee',
-                            '#ff5c8a',
-                            '#f59e0b',
-                            '#22c55e',
-                            '#a855f7',
-                            '#60a5fa',
-                            '#fb7185'
-                        ],
-                        borderRadius: 8
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                        legend: {
-                            labels: {
-                                color: '#d7deea'
-                            }
-                        },
-                        tooltip: {
-                            backgroundColor: '#111827',
-                            titleColor: '#f3f6fb',
-                            bodyColor: '#d7deea',
-                            borderColor: '#2a3142',
-                            borderWidth: 1
-                        }
-                    },
-                    scales: {
-                        x: {
-                            ticks: {
-                                color: '#9aa4b2'
-                            },
-                            grid: {
-                                display: false
-                            }
-                        },
-                        y: {
-                            beginAtZero: true,
-                            max: 100,
-                            ticks: {
-                                color: '#9aa4b2',
-                                callback: function (value) {
-                                    return value + '%';
-                                }
-                            },
-                            grid: {
-                                color: 'rgba(154, 164, 178, 0.08)'
-                            }
-                        }
-                    }
-                }
-            });
-        }
-
-        async function updateData() {
-            try {
-                const response = await fetch('/metrics');
-                const data = await response.json();
-
-                const sampleTime = new Date().toLocaleTimeString();
-
-                const nofUe = Number(data.nof_ue ?? 0);
-                const dlBrate = Number(data.dl_brate ?? 0);
-                const ulBrate = Number(data.ul_brate ?? 0);
-                const procRmem = Number(data.proc_rmem ?? 0);
-                const procRmemKb = Number(data.proc_rmem_kB ?? 0);
-                const procVmemKb = Number(data.proc_vmem_kB ?? 0);
-                const sysMem = Number(data.sys_mem ?? 0);
-                const systemLoad = Number(data.system_load ?? 0);
-                const threadCount = Number(data.thread_count ?? 0);
-
-                const cpuValues = [
-                    Number(data.cpu_0 ?? 0),
-                    Number(data.cpu_1 ?? 0),
-                    Number(data.cpu_2 ?? 0),
-                    Number(data.cpu_3 ?? 0),
-                    Number(data.cpu_4 ?? 0),
-                    Number(data.cpu_5 ?? 0),
-                    Number(data.cpu_6 ?? 0),
-                    Number(data.cpu_7 ?? 0)
-                ];
-
-                const avgCpu = average(cpuValues);
-                const peakCpuValue = Math.max(...cpuValues);
-                const peakCpuIndex = cpuValues.indexOf(peakCpuValue);
-                const totalTp = dlBrate + ulBrate;
-
-                const loadHealth = getHealth(systemLoad);
-                const memHealth = getHealth(sysMem);
-
-                document.getElementById('nof_ue').innerText = nofUe;
-                document.getElementById('dl_brate').innerText = formatMbps(dlBrate);
-                document.getElementById('ul_brate').innerText = formatMbps(ulBrate);
-                document.getElementById('system_load').innerText = formatPercent(systemLoad);
-                document.getElementById('sys_mem').innerText = formatPercent(sysMem);
-                document.getElementById('proc_rmem').innerText = formatPercent(procRmem);
-                document.getElementById('procRmemKb').innerText = `${formatKB(procRmemKb)} resident`;
-                document.getElementById('proc_vmem_kB').innerText = formatKB(procVmemKb);
-                document.getElementById('thread_count').innerText = threadCount;
-
-                document.getElementById('lastUpdate').innerText = sampleTime;
-                document.getElementById('sampleTime').innerText = sampleTime;
-                document.getElementById('avgCpu').innerText = formatPercent(avgCpu);
-                document.getElementById('peakCpu').innerText = `CPU-${peakCpuIndex} (${peakCpuValue.toFixed(2)}%)`;
-                document.getElementById('totalThroughput').innerText = formatMbps(totalTp);
-                const collector =
-                    (nofUe > 0 || dlBrate > 0 || ulBrate > 0)
-                        ? 'Receiving'
-                        : 'Idle';
-
-                document.getElementById('systemStatus').innerText = collector;
-
-                document.getElementById('snapshotUe').innerText = nofUe;
-                document.getElementById('snapshotTotalTp').innerText = formatMbps(totalTp);
-                document.getElementById('snapshotTime').innerText = sampleTime;
-
-                // Update srsenb trace values
-                if (data.rnti && data.rnti > 0 && nofUe > 0) {
-                    document.getElementById('tracePanel').style.display = 'block';
-                    document.getElementById('noTracePanel').style.display = 'none';
-
-                    document.getElementById('trace_rnti').innerText = '0x' + Number(data.rnti).toString(16).toUpperCase() + ` (${data.rnti})`;
-                    document.getElementById('trace_pci').innerText = data.pci ?? '--';
-                    document.getElementById('trace_cqi').innerText = data.cqi ?? '--';
-                    document.getElementById('trace_ri').innerText = data.ri ?? '--';
-                    document.getElementById('trace_dl_mcs').innerText = data.dl_mcs ?? '--';
-                    document.getElementById('trace_dl_bler').innerText = (data.dl_bler ?? 0) + '%';
-                    document.getElementById('trace_ul_mcs').innerText = data.ul_mcs ?? '--';
-                    document.getElementById('trace_ul_bler').innerText = (data.ul_bler ?? 0) + '%';
-                    document.getElementById('trace_phr').innerText = (data.phr ?? '--') + ' dB';
-                    document.getElementById('trace_bsr').innerText = data.bsr ?? '--';
-                } else {
-                    document.getElementById('tracePanel').style.display = 'none';
-                    document.getElementById('noTracePanel').style.display = 'block';
-                }
-
-                const systemLoadHealthEl = document.getElementById('systemLoadHealth');
-                systemLoadHealthEl.innerText = loadHealth.text;
-                systemLoadHealthEl.className = `card-subtext ${loadHealth.className}`;
-
-                const sysMemHealthEl = document.getElementById('sysMemHealth');
-                sysMemHealthEl.innerText = memHealth.text;
-                sysMemHealthEl.className = `card-subtext ${memHealth.className}`;
-
-                const systemLoadStatus = document.getElementById('systemLoadStatus');
-                systemLoadStatus.innerText = loadHealth.text;
-                systemLoadStatus.className = loadHealth.className;
-
-                const memoryStatus = document.getElementById('memoryStatus');
-                memoryStatus.innerText = memHealth.text;
-                memoryStatus.className = memHealth.className;
-
-                if (throughputChart) {
-                    throughputChart.data.labels.push(String(sampleTime));
-                    throughputChart.data.datasets[0].data.push(dlBrate);
-                    throughputChart.data.datasets[1].data.push(ulBrate);
-
-                    if (throughputChart.data.labels.length > historyLimit) {
-                        throughputChart.data.labels.shift();
-                        throughputChart.data.datasets[0].data.shift();
-                        throughputChart.data.datasets[1].data.shift();
-                    }
-                    const maxTp = Math.max(
-                        ...throughputChart.data.datasets[0].data,
-                        ...throughputChart.data.datasets[1].data,
-                        1
-                    );
-
-                    throughputChart.options.scales.y.max =
-                        Math.ceil(maxTp * 1.2);
-                    throughputChart.update();
-                }
-
-                if (cpuChart) {
-                    cpuChart.data.datasets[0].data = cpuValues;
-                    cpuChart.update();
-                }
-            } catch (error) {
-                document.getElementById('systemStatus').innerText = 'Offline';
-                console.error('Failed to fetch metrics:', error);
-            }
-        }
-
-        initCharts();
-        setInterval(updateData, 1000);
-        updateData();
-    </script>
+setInterval(fetchLTE,    1000);
+setInterval(fetchLoRa,   1000);
+setInterval(fetchStatus, 2000);
+fetchStatus(); fetchLTE(); fetchLoRa();
+</script>
 </body>
-
 </html>
