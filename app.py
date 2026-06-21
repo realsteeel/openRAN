@@ -344,7 +344,7 @@ def _stop_lora():
             except Exception:
                 pass
         lora_proc = None
-    subprocess.call(["pkill", "-f", "lora_rx.py"], stderr=subprocess.DEVNULL)
+    subprocess.call(["pkill", "-f", "LoRa.py"], stderr=subprocess.DEVNULL)
     subprocess.call(["pkill", "-f", "gnuradio"],   stderr=subprocess.DEVNULL)
 
 
@@ -387,8 +387,8 @@ def _start_lora():
     try:
         lora_proc = subprocess.Popen(
             ["python3", LORA_GRC_PATH],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         with lock:
             lora_metrics["packet_count"] = 0
