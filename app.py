@@ -258,11 +258,6 @@ def trace_watcher(fd):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def lora_zmq_watcher():
-    """
-    Subscribe ke ZMQ PUB Sink dari GNU Radio LoRa.
-    Pesan yang diterima adalah JSON string hasil decode PDU.
-    Contoh: {"node":"JAVA","seq":29,"freq":921000000,"sf":7,"bw":125000,"txPower":17}
-    """
     global lora_metrics
 
     if not ZMQ_AVAILABLE:
@@ -288,13 +283,54 @@ def lora_zmq_watcher():
         try:
             raw = sock.recv()
             try:
-                # GRC ZMQ Message Sink mengirim PMT serialized message.
-                text = raw.decode("utf-8", errors="ignore").strip()
-                import re
-                import json
-                
-                # Cari string JSON dalam payload
-                match = re.search(r'\{.*?\}', text)
+                import re, json
+
+                # ── Tahap 1: Coba deserialisasi PMT untuk mendapat metadata RSSI/SNR ──
+                rssi_val = None
+                snr_val  = None
+                payload  = None
+
+                try:
+                    import pmt
+                    msg = pmt.deserialize_str(raw)
+                    # gr-lora_sdr mengirim PMT pair: (metadata_dict . u8vector_payload)
+                    if pmt.is_pair(msg):
+                        # -- Ekstrak metadata (RSSI / SNR) dari car --
+                        meta = pmt.car(msg)
+                        if pmt.is_dict(meta):
+                            def _pmt_get(d, key, default=None):
+                                try:
+                                    v = pmt.dict_ref(d, pmt.intern(key), pmt.PMT_NIL)
+                                    if pmt.equal(v, pmt.PMT_NIL):
+                                        return default
+                                    return pmt.to_python(v)
+                                except Exception:
+                                    return default
+                            rssi_val = _pmt_get(meta, "rssi")
+                            snr_val  = _pmt_get(meta, "snr")
+                            if rssi_val is None:
+                                rssi_val = _pmt_get(meta, "loRa_rssi") or _pmt_get(meta, "RSSI")
+                            if snr_val is None:
+                                snr_val  = _pmt_get(meta, "loRa_snr") or _pmt_get(meta, "SNR")
+
+                        # -- Ekstrak payload JSON dari cdr --
+                        cdr = pmt.cdr(msg)
+                        if pmt.is_u8vector(cdr):
+                            blob_bytes = bytes(pmt.u8vector_elements(cdr))
+                        elif pmt.is_blob(cdr):
+                            blob_bytes = pmt.blob_data(cdr)
+                        else:
+                            blob_bytes = raw
+                        json_text = blob_bytes.decode("utf-8", errors="ignore").strip()
+                    else:
+                        # Bukan pair — coba sebagai uniform vector atau string langsung
+                        json_text = pmt.symbol_to_string(msg) if pmt.is_symbol(msg) else raw.decode("utf-8", errors="ignore").strip()
+                except Exception:
+                    # Fallback: pmt tidak tersedia / deserialisasi gagal — gunakan raw text
+                    json_text = raw.decode("utf-8", errors="ignore").strip()
+
+                # ── Tahap 2: Parsing JSON dari payload ──
+                match = re.search(r'\{.*\}', json_text)
                 if match:
                     dict_text = match.group(0)
                     try:
@@ -302,17 +338,14 @@ def lora_zmq_watcher():
                     except Exception:
                         import ast
                         payload = ast.literal_eval(dict_text)
-                        
-                    # Ekstrak SNR dan RSSI dari teks PMT mentah jika tidak ada di payload JSON
-                    snr_val = payload.get("snr")
-                    if snr_val is None:
-                        snr_match = re.search(r'snr["\s]*[:\.]\s*([\d\.-]+)', text, re.IGNORECASE)
-                        snr_val = float(snr_match.group(1)) if snr_match else 0.0
 
-                    rssi_val = payload.get("rssi")
+                    # Fallback regex untuk RSSI/SNR jika tidak ada di PMT metadata
                     if rssi_val is None:
-                        rssi_match = re.search(r'rssi["\s]*[:\.]\s*([\d\.-]+)', text, re.IGNORECASE)
-                        rssi_val = float(rssi_match.group(1)) if rssi_match else 0.0
+                        m = re.search(r'"?rssi"?\s*[:.]\s*([-\d.]+)', json_text, re.IGNORECASE)
+                        rssi_val = float(m.group(1)) if m else 0.0
+                    if snr_val is None:
+                        m = re.search(r'"?snr"?\s*[:.]\s*([-\d.]+)', json_text, re.IGNORECASE)
+                        snr_val = float(m.group(1)) if m else 0.0
 
                     with lock:
                         lora_metrics["node"]         = payload.get("node_id", payload.get("node", lora_metrics["node"]))
@@ -329,10 +362,11 @@ def lora_zmq_watcher():
                         lora_metrics["battery"]      = payload.get("battery", lora_metrics["battery"])
                         lora_metrics["soil_raw"]     = payload.get("soil_raw", lora_metrics["soil_raw"])
                         lora_metrics["soil_percent"] = payload.get("soil_percent", lora_metrics["soil_percent"])
-                        lora_metrics["rssi"]         = rssi_val
-                        lora_metrics["snr"]          = snr_val
+                        lora_metrics["rssi"]         = float(rssi_val) if rssi_val is not None else lora_metrics["rssi"]
+                        lora_metrics["snr"]          = float(snr_val)  if snr_val  is not None else lora_metrics["snr"]
                         lora_metrics["packet_count"] += 1
                         lora_metrics["last_seen"]    = time.time()
+                    print(f"[LoRa] seq={payload.get('seq')} rssi={lora_metrics['rssi']} snr={lora_metrics['snr']:.2f}", flush=True)
                 else:
                     raise ValueError("JSON/Dictionary not found in received string")
             except Exception as e:
