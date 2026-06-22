@@ -32,7 +32,7 @@ ZMQ_POWER_ADDRESS = "tcp://127.0.0.1:5556"             # ZMQ PUB Sink — raw fl
 CSV_FILE          = "/tmp/enb_metrics.csv"
 
 # ── UHD Images Directory Configuration ──────────────────────────────────────
-os.environ["UHD_IMAGES_DIR"] = "/usr/share/uhd/4.9.0/images"
+os.environ["UHD_IMAGES_DIR"] = "/usr/share/uhd/4.9.0/images" # diubah ketika ada di komputer baru menyesuaikan dengan environmentnya
 
 
 # ── Global state ─────────────────────────────────────────────────────────────
