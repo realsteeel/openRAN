@@ -5,6 +5,9 @@ import time
 
 SRSENB_PATH = "/usr/local/bin/srsenb"
 
+# Set default UHD images directory for USRP
+os.environ["UHD_IMAGES_DIR"] = "/usr/share/uhd/4.9.0/images"
+
 trace_enabled = False
 
 

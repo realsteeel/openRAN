@@ -255,22 +255,42 @@
       <div class="card accent-orange">
         <div class="card-label">Node ID</div>
         <div class="card-value" id="lora_node" style="font-size:1.4rem">--</div>
-        <div class="card-unit">last heard</div>
+        <div class="card-unit" id="lora_location">Location: --</div>
+      </div>
+      <div class="card accent-green">
+        <div class="card-label">Soil Moisture</div>
+        <div class="card-value" id="lora_soil">-- %</div>
+        <div class="card-unit" id="lora_soil_raw">Raw: --</div>
+      </div>
+      <div class="card accent-cyan">
+        <div class="card-label">Battery Voltage</div>
+        <div class="card-value" id="lora_battery">-- V</div>
+        <div class="card-unit">Power Status</div>
       </div>
       <div class="card accent-yellow">
         <div class="card-label">Packet Count</div>
         <div class="card-value" id="lora_pkts">0</div>
         <div class="card-unit">received</div>
       </div>
-      <div class="card accent-cyan">
+      <div class="card accent-purple">
         <div class="card-label">Spreading Factor</div>
         <div class="card-value" id="lora_sf">--</div>
         <div class="card-unit">SF</div>
       </div>
-      <div class="card accent-purple">
+      <div class="card accent-blue">
         <div class="card-label">Bandwidth</div>
         <div class="card-value" id="lora_bw">--</div>
         <div class="card-unit">kHz</div>
+      </div>
+      <div class="card accent-red">
+        <div class="card-label">RSSI / SNR</div>
+        <div class="card-value" id="lora_rssi_snr" style="font-size:1.6rem">-- / --</div>
+        <div class="card-unit">dBm / dB</div>
+      </div>
+      <div class="card accent-yellow">
+        <div class="card-label">Uptime</div>
+        <div class="card-value" id="lora_uptime" style="font-size:1.6rem">--</div>
+        <div class="card-unit">seconds</div>
       </div>
     </div>
 
@@ -299,6 +319,8 @@
           <div class="snapshot-item"><span>Frequency</span><span id="l_freq">--</span></div>
           <div class="snapshot-item"><span>SF</span><span id="l_sf">--</span></div>
           <div class="snapshot-item"><span>BW</span><span id="l_bw">--</span></div>
+          <div class="snapshot-item"><span>Coding Rate</span><span id="l_cr">--</span></div>
+          <div class="snapshot-item"><span>Preamble</span><span id="l_preamble">--</span></div>
           <div class="snapshot-item"><span>TX Power</span><span id="l_txpow">--</span></div>
           <div class="snapshot-item"><span>RSSI</span><span id="l_rssi">--</span></div>
           <div class="snapshot-item"><span>SNR</span><span id="l_snr">--</span></div>
@@ -420,11 +442,19 @@ async function fetchLoRa() {
     const pkts=parseInt(data.packet_count)||0; const delta=pkts-lastLoraCount; lastLoraCount=pkts; loraRateWindow+=delta;
     setV('lora_node',data.node||'--'); setV('lora_pkts',pkts);
     setV('lora_sf',data.sf||'--'); setV('lora_bw',data.bw?(data.bw/1000).toFixed(0)+' kHz':'--');
+    setV('lora_location',data.location?'Location: '+data.location:'Location: --');
+    setV('lora_soil',data.soil_percent!==undefined?data.soil_percent.toFixed(1)+' %':'-- %');
+    setV('lora_soil_raw',data.soil_raw!==undefined?'Raw: '+data.soil_raw:'Raw: --');
+    setV('lora_battery',data.battery!==undefined?data.battery.toFixed(2)+' V':'-- V');
+    setV('lora_rssi_snr',(data.rssi||0)+' / '+(data.snr||0));
+    setV('lora_uptime',data.uptime_sec!==undefined?data.uptime_sec+' s':'--');
+    
     const badge=document.getElementById('loraNodeBadge'); if(badge) badge.textContent=data.node||'--';
     if(data.active){
       document.getElementById('loraActivePanel').style.display='block'; document.getElementById('loraIdlePanel').style.display='none';
       setV('l_seq',data.seq); setV('l_freq',data.freq?(data.freq/1e6).toFixed(3)+' MHz':'--');
       setV('l_sf',data.sf||'--'); setV('l_bw',data.bw?(data.bw/1000).toFixed(0)+' kHz':'--');
+      setV('l_cr',data.cr||'--'); setV('l_preamble',data.preamble||'--');
       setV('l_txpow',(data.txPower||0)+' dBm'); setV('l_rssi',(data.rssi||0)+' dBm');
       setV('l_snr',fmt2(data.snr)+' dB'); setV('l_lastseen',fmtAge(data.last_seen));
       setV('loraFreqLabel',data.freq?(data.freq/1e6).toFixed(3):'--');

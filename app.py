@@ -27,8 +27,12 @@ app = Flask(__name__)
 BASE_DIR      = os.path.dirname(os.path.abspath(__file__))
 SRSENB_PATH   = "/usr/local/bin/srsenb"
 LORA_GRC_PATH = os.path.join(BASE_DIR, "LoRa.py")  # Path dinamis ke file LoRa.py di folder yang sama
-ZMQ_ADDRESS   = "tcp://127.0.0.1:5556"             # sesuai ZMQ PUB Sink di .grc
+ZMQ_ADDRESS   = "tcp://127.0.0.1:5555"             # sesuai ZMQ Message PUB Sink di .grc (port 5555)
 CSV_FILE      = "/tmp/enb_metrics.csv"
+
+# ── UHD Images Directory Configuration ──────────────────────────────────────
+os.environ["UHD_IMAGES_DIR"] = "/usr/share/uhd/4.9.0/images"
+
 
 # ── Global state ─────────────────────────────────────────────────────────────
 lock = threading.Lock()
@@ -69,6 +73,14 @@ lora_metrics = {
     "snr": 0.0,
     "packet_count": 0,
     "last_seen": 0,
+    "location": "--",
+    "uptime_sec": 0,
+    "battery": 0.0,
+    "soil_raw": 0,
+    "soil_percent": 0.0,
+    "cr": "--",
+    "preamble": 0,
+    "crc": False
 }
 
 # ── Regex ─────────────────────────────────────────────────────────────────────
@@ -277,28 +289,52 @@ def lora_zmq_watcher():
             raw = sock.recv()
             try:
                 # GRC ZMQ Message Sink mengirim PMT serialized message.
-                # Karena text isinya format python dict (single quotes) dari LoRa Rx,
-                # kita gunakan regex dan ast.literal_eval agar bisa diparsing dengan benar.
                 text = raw.decode("utf-8", errors="ignore").strip()
                 import re
-                import ast
+                import json
+                
+                # Cari string JSON dalam payload
                 match = re.search(r'\{.*?\}', text)
                 if match:
                     dict_text = match.group(0)
-                    payload = ast.literal_eval(dict_text)
+                    try:
+                        payload = json.loads(dict_text)
+                    except Exception:
+                        import ast
+                        payload = ast.literal_eval(dict_text)
+                        
+                    # Ekstrak SNR dan RSSI dari teks PMT mentah jika tidak ada di payload JSON
+                    snr_val = payload.get("snr")
+                    if snr_val is None:
+                        snr_match = re.search(r'snr["\s]*[:\.]\s*([\d\.-]+)', text, re.IGNORECASE)
+                        snr_val = float(snr_match.group(1)) if snr_match else 0.0
+
+                    rssi_val = payload.get("rssi")
+                    if rssi_val is None:
+                        rssi_match = re.search(r'rssi["\s]*[:\.]\s*([\d\.-]+)', text, re.IGNORECASE)
+                        rssi_val = float(rssi_match.group(1)) if rssi_match else 0.0
+
                     with lock:
-                        lora_metrics["node"]         = payload.get("node", lora_metrics["node"])
+                        lora_metrics["node"]         = payload.get("node_id", payload.get("node", lora_metrics["node"]))
+                        lora_metrics["location"]     = payload.get("location", lora_metrics["location"])
                         lora_metrics["seq"]          = payload.get("seq", lora_metrics["seq"])
                         lora_metrics["freq"]         = payload.get("freq", lora_metrics["freq"])
                         lora_metrics["sf"]           = payload.get("sf", lora_metrics["sf"])
                         lora_metrics["bw"]           = payload.get("bw", lora_metrics["bw"])
                         lora_metrics["txPower"]      = payload.get("txPower", lora_metrics["txPower"])
-                        lora_metrics["rssi"]         = payload.get("rssi", lora_metrics.get("rssi", 0))
-                        lora_metrics["snr"]          = payload.get("snr", lora_metrics.get("snr", 0.0))
+                        lora_metrics["cr"]           = payload.get("cr", lora_metrics["cr"])
+                        lora_metrics["preamble"]     = payload.get("preamble", lora_metrics["preamble"])
+                        lora_metrics["crc"]          = payload.get("crc", lora_metrics["crc"])
+                        lora_metrics["uptime_sec"]   = payload.get("uptime_sec", lora_metrics["uptime_sec"])
+                        lora_metrics["battery"]      = payload.get("battery", lora_metrics["battery"])
+                        lora_metrics["soil_raw"]     = payload.get("soil_raw", lora_metrics["soil_raw"])
+                        lora_metrics["soil_percent"] = payload.get("soil_percent", lora_metrics["soil_percent"])
+                        lora_metrics["rssi"]         = rssi_val
+                        lora_metrics["snr"]          = snr_val
                         lora_metrics["packet_count"] += 1
                         lora_metrics["last_seen"]    = time.time()
                 else:
-                    raise ValueError("Dictionary not found in received string")
+                    raise ValueError("JSON/Dictionary not found in received string")
             except Exception as e:
                 with lock:
                     lora_metrics["raw"] = text
@@ -385,17 +421,56 @@ def _start_lora():
         return
 
     try:
+        env = os.environ.copy()
+        env["UHD_IMAGES_DIR"] = "/usr/share/uhd/4.9.0/images"
+        sudo_user = os.environ.get("SUDO_USER")
+        
+        if sudo_user:
+            if "DISPLAY" not in env:
+                env["DISPLAY"] = ":0"
+            if "XAUTHORITY" not in env:
+                env["XAUTHORITY"] = f"/home/{sudo_user}/.Xauthority"
+        
+        log_file = open("/tmp/lora_run.log", "w")
+        
+        if sudo_user:
+            cmd = ["sudo", "-u", sudo_user, "env", f"DISPLAY={env['DISPLAY']}", f"XAUTHORITY={env['XAUTHORITY']}", f"UHD_IMAGES_DIR={env['UHD_IMAGES_DIR']}", "python3", LORA_GRC_PATH]
+        else:
+            cmd = ["python3", LORA_GRC_PATH]
+            
+        print(f"[Dashboard] Starting LoRa via command: {' '.join(cmd)}", flush=True)
+        
         lora_proc = subprocess.Popen(
-            ["python3", LORA_GRC_PATH],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            cmd,
+            stdout=log_file,
+            stderr=log_file,
+            env=env
         )
+        
+        # Wait a moment to check if the process dies immediately (e.g. GUI/X11 error)
+        time.sleep(1.5)
+        poll = lora_proc.poll()
+        if poll is not None:
+            # It crashed! Read log
+            try:
+                with open("/tmp/lora_run.log", "r") as f:
+                    err_content = f.read()
+            except Exception:
+                err_content = "Could not read error log."
+            print(f"[Dashboard] LoRa.py exited immediately with code {poll}.", flush=True)
+            print(f"--- Error Log from LoRa.py ---\n{err_content}\n-----------------------------", flush=True)
+            with lock:
+                mode_status = "error"
+                mode_error_msg = f"LoRa.py exited with code {poll}"
+            return
+
         with lock:
             lora_metrics["packet_count"] = 0
             lora_metrics["last_seen"]    = 0
             mode_status    = "running"
             mode_error_msg = ""
     except Exception as e:
+        print(f"[Dashboard] Error starting LoRa: {e}", flush=True)
         with lock:
             mode_status    = "error"
             mode_error_msg = str(e)
@@ -403,6 +478,8 @@ def _start_lora():
 
 def _switch_mode(new_mode):
     global current_mode, mode_status
+
+    print(f"\n[Dashboard] Initiating switch to {new_mode.upper()} mode...", flush=True)
 
     with lock:
         mode_status = "stopping"
@@ -416,9 +493,12 @@ def _switch_mode(new_mode):
         mode_status  = "starting"
 
     if new_mode == "lte":
+        print("[Dashboard] Starting LTE (srsenb)...", flush=True)
         _start_lte()
     else:
+        print("[Dashboard] Starting LoRa (GNU Radio)...", flush=True)
         _start_lora()
+        print("[Dashboard] LoRa mode is active and listening for packets.", flush=True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
