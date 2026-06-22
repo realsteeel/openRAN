@@ -27,8 +27,9 @@ app = Flask(__name__)
 BASE_DIR      = os.path.dirname(os.path.abspath(__file__))
 SRSENB_PATH   = "/usr/local/bin/srsenb"
 LORA_GRC_PATH = os.path.join(BASE_DIR, "LoRa.py")  # Path dinamis ke file LoRa.py di folder yang sama
-ZMQ_ADDRESS   = "tcp://127.0.0.1:5555"             # sesuai ZMQ Message PUB Sink di .grc (port 5555)
-CSV_FILE      = "/tmp/enb_metrics.csv"
+ZMQ_ADDRESS       = "tcp://127.0.0.1:5555"             # ZMQ Message PUB Sink — decoded LoRa PDU
+ZMQ_POWER_ADDRESS = "tcp://127.0.0.1:5556"             # ZMQ PUB Sink — raw float power stream (RSSI proxy)
+CSV_FILE          = "/tmp/enb_metrics.csv"
 
 # ── UHD Images Directory Configuration ──────────────────────────────────────
 os.environ["UHD_IMAGES_DIR"] = "/usr/share/uhd/4.9.0/images"
@@ -298,6 +299,19 @@ def lora_zmq_watcher():
                         # -- Ekstrak metadata (RSSI / SNR) dari car --
                         meta = pmt.car(msg)
                         if pmt.is_dict(meta):
+                            # Debug: print all keys in the metadata dictionary
+                            keys = pmt.dict_keys(meta)
+                            key_list = []
+                            for k in range(pmt.length(keys)):
+                                key_str = pmt.symbol_to_string(pmt.nth(k, keys))
+                                val = pmt.dict_ref(meta, pmt.nth(k, keys), pmt.PMT_NIL)
+                                try:
+                                    val_py = pmt.to_python(val)
+                                except:
+                                    val_py = "unparseable"
+                                key_list.append(f"{key_str}:{val_py}")
+                            print(f"[PMT META KEYS] {', '.join(key_list)}", flush=True)
+
                             def _pmt_get(d, key, default=None):
                                 try:
                                     v = pmt.dict_ref(d, pmt.intern(key), pmt.PMT_NIL)
@@ -342,10 +356,10 @@ def lora_zmq_watcher():
                     # Fallback regex untuk RSSI/SNR jika tidak ada di PMT metadata
                     if rssi_val is None:
                         m = re.search(r'"?rssi"?\s*[:.]\s*([-\d.]+)', json_text, re.IGNORECASE)
-                        rssi_val = float(m.group(1)) if m else 0.0
+                        rssi_val = float(m.group(1)) if m else None
                     if snr_val is None:
                         m = re.search(r'"?snr"?\s*[:.]\s*([-\d.]+)', json_text, re.IGNORECASE)
-                        snr_val = float(m.group(1)) if m else 0.0
+                        snr_val = float(m.group(1)) if m else None
 
                     with lock:
                         lora_metrics["node"]         = payload.get("node_id", payload.get("node", lora_metrics["node"]))
@@ -378,6 +392,72 @@ def lora_zmq_watcher():
             pass
         except Exception as e:
             print("LoRa ZMQ watcher error:", e)
+            time.sleep(1)
+
+
+def lora_power_watcher():
+    """
+    Menerima raw float power stream dari GNU Radio (ZMQ Port 5556)
+    untuk mengestimasi RSSI dan SNR.
+    """
+    global lora_metrics
+    if not ZMQ_AVAILABLE:
+        return
+
+    import struct
+    context = zmq.Context()
+    sock = context.socket(zmq.SUB)
+    sock.setsockopt(zmq.SUBSCRIBE, b"")
+    sock.setsockopt(zmq.RCVTIMEO, 1000)
+
+    try:
+        sock.connect("tcp://127.0.0.1:5556")
+        print("LoRa Power ZMQ subscriber connected to tcp://127.0.0.1:5556", flush=True)
+    except Exception as e:
+        print(f"LoRa Power ZMQ connect error: {e}", flush=True)
+        return
+
+    noise_floor = -100.0
+    alpha_noise = 0.01
+    signal_power = -100.0
+    alpha_sig = 0.1
+
+    while True:
+        if current_mode != "lora":
+            time.sleep(0.5)
+            continue
+        try:
+            raw = sock.recv()
+            num_floats = len(raw) // 4
+            if num_floats == 0:
+                continue
+            
+            floats = struct.unpack(f"{num_floats}f", raw)
+            for val in floats:
+                if not (-200.0 < val < 200.0):
+                    continue
+                
+                signal_power = signal_power + alpha_sig * (val - signal_power)
+                
+                if val < noise_floor:
+                    noise_floor = noise_floor + 0.1 * (val - noise_floor)
+                else:
+                    noise_floor = noise_floor + alpha_noise * (val - noise_floor)
+
+            snr_val = signal_power - noise_floor
+            if snr_val < 0.0: snr_val = 0.0
+            
+            rssi_val = signal_power - 30.0
+            if rssi_val < -120.0: rssi_val = -120.0
+            if rssi_val > -10.0: rssi_val = -10.0
+
+            with lock:
+                lora_metrics["rssi"] = round(rssi_val, 1)
+                lora_metrics["snr"] = round(snr_val, 2)
+        except zmq.Again:
+            pass
+        except Exception as e:
+            print("LoRa Power watcher error:", e)
             time.sleep(1)
 
 
@@ -600,9 +680,9 @@ def metrics_lora():
 # ─────────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    threading.Thread(target=csv_watcher,      daemon=True).start()
-    threading.Thread(target=lora_zmq_watcher, daemon=True).start()
-
+    threading.Thread(target=csv_watcher,        daemon=True).start()
+    threading.Thread(target=lora_zmq_watcher,   daemon=True).start()
+    threading.Thread(target=lora_power_watcher, daemon=True).start()
     with lock:
         current_mode = "lte"
         mode_status  = "starting"
